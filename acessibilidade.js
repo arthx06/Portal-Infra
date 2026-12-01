@@ -1050,57 +1050,105 @@
         }
     }
 
-    function ouvir(limiteMs) {
-        return new Promise((resolve) => {
-            let feito = false;
-            let timer = null;
-            let rec = null;
+    async function ouvir(limiteMs) {
+    const tkInicial = Voz.tk;
 
-            const fim = (resultado) => {
-                if (feito) return;
-                feito = true;
-                clearTimeout(timer);
-                if (Voz.rec === rec) Voz.rec = null;
-                resolve(resultado);
-            };
+    // Pausa entre o fim da fala do sistema e a abertura do microfone,
+    // para o início da sua fala não ser engolido.
+    await new Promise((r) => setTimeout(r, 350));
+    if (!Voz.ativo || tkInicial !== Voz.tk) return { erro: "aborted" };
 
-            try {
-                rec = new SR();
-            } catch (e) {
-                resolve({ erro: "indisponivel" });
-                return;
+    return new Promise((resolve) => {
+        const ESPERA_INICIO_MS = limiteMs || 12000; // tempo para começar a falar
+        const SILENCIO_MS = 1500;                   // pausa que encerra a fala
+        const SILENCIO_COMANDO_MS = 500;            // comando curto ("próximo")
+        const LIMITE_TOTAL_MS = 30000;              // trava de segurança
+
+        let feito = false;
+        let rec = null;
+        let resultados = [];
+        let timerInicio = null;
+        let timerSilencio = null;
+        let timerTotal = null;
+
+        const montar = () => {
+            if (!resultados.length) return null;
+            const alternativas = [];
+            for (let k = 0; k < 3; k++) {
+                const t = resultados
+                    .map((r) => (r[k] || r[0]).transcript.trim())
+                    .join(" ")
+                    .replace(/\s+/g, " ")
+                    .trim();
+                if (t && !alternativas.includes(t)) alternativas.push(t);
             }
+            return alternativas.length ? { texto: alternativas[0], alternativas } : null;
+        };
 
-            Voz.rec = rec;
-            rec.lang = IDIOMA;
-            rec.interimResults = false;
-            rec.continuous = false;
-            rec.maxAlternatives = 3;
+        const fim = (resultado) => {
+            if (feito) return;
+            feito = true;
+            clearTimeout(timerInicio);
+            clearTimeout(timerSilencio);
+            clearTimeout(timerTotal);
+            if (Voz.rec === rec) Voz.rec = null;
+            resolve(resultado);
+        };
 
-            timer = setTimeout(() => {
-                try { rec.stop(); } catch (e) { /* ignora */ }
-            }, limiteMs || 12000);
-
-            rec.onresult = (ev) => {
-                const resultado = ev.results[0];
-                const alternativas = [];
-                for (let i = 0; i < resultado.length; i++) {
-                    alternativas.push(resultado[i].transcript.trim());
-                }
-                const texto = alternativas[0] || "";
-                fim(texto ? { texto, alternativas } : { erro: "no-speech" });
-            };
-            rec.onerror = (ev) => fim({ erro: ev.error });
-            rec.onend = () => fim({ erro: "no-speech" });
-
-            status("Ouvindo...");
+        const encerrar = () => {
             try {
-                rec.start();
+                rec.stop();
+                // garantia caso o onend não dispare
+                setTimeout(() => fim(montar() || { erro: "no-speech" }), 1500);
             } catch (e) {
-                fim({ erro: "indisponivel" });
+                fim(montar() || { erro: "no-speech" });
             }
-        });
-    }
+        };
+
+        try {
+            rec = new SR();
+        } catch (e) {
+            resolve({ erro: "indisponivel" });
+            return;
+        }
+
+        Voz.rec = rec;
+        rec.lang = IDIOMA;
+        rec.continuous = true;      // não fecha na primeira pausa
+        rec.interimResults = true;  // acompanha a fala enquanto você ainda fala
+        rec.maxAlternatives = 3;
+
+        timerInicio = setTimeout(encerrar, ESPERA_INICIO_MS);
+        timerTotal = setTimeout(encerrar, LIMITE_TOTAL_MS);
+
+        rec.onaudiostart = () => status("Ouvindo... pode falar.");
+
+        rec.onresult = (ev) => {
+            clearTimeout(timerInicio);
+            resultados = Array.from(ev.results);
+
+            const parcial = montar();
+            const curto = parcial && interpretarComando(parcial) !== null;
+
+            clearTimeout(timerSilencio);
+            timerSilencio = setTimeout(encerrar, curto ? SILENCIO_COMANDO_MS : SILENCIO_MS);
+        };
+
+        rec.onerror = (ev) => {
+            const parcial = montar();
+            fim(ev.error === "no-speech" && parcial ? parcial : { erro: ev.error });
+        };
+
+        rec.onend = () => fim(montar() || { erro: "no-speech" });
+
+        status("Preparando microfone...");
+        try {
+            rec.start();
+        } catch (e) {
+            fim({ erro: "indisponivel" });
+        }
+    });
+}
 
     function acharBotaoEnvio(campoEl, limite) {
         let no = campoEl.parentElement;
