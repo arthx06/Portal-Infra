@@ -338,6 +338,6 @@ public class UsuarioController {
 
     @GetMapping("/ping")
     public ResponseEntity<String> ping() {
-        return ResponseEntity.ok("O servidor está ativo!");
+        return ResponseEntity.ok("O servidor está ativo! v2026-12-06-hikari");
     }
 }
